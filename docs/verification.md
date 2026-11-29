@@ -3,6 +3,47 @@
 Verified on 7 November 2026 on this Linux workstation. The historical playback checks below predate the independent public repository.
 No binary packages for other distributions were produced by these checks.
 
+## Dependency security review — 29 November 2026
+
+The maintainer requested review and merge of the pending dependency and playback
+PRs. Agent-assisted review found no evidence of malicious changes in the reviewed
+updates; this is not a guarantee that dependencies contain no undiscovered malware.
+
+For google-auth 2.63.1 and yt-dlp 2026.11.23, downloaded wheel hashes matched PyPI
+metadata and publishing attestations verified. Changed, non-generated Python files
+matched the official tagged sources (Google's google-cloud-python monorepo and
+yt-dlp/yt-dlp). Generated extractor/version files were reviewed separately.
+The dependency diffs introduced no unexpected runtime dependencies or payloads.
+
+A resolved fresh production install had no known vulnerabilities in pip-audit.
+However, the existing installation retained older indirect dependencies that still
+satisfied the previous requirements. The audit reported advisories for five of them:
+
+| Dependency | Previously installed | Minimum required now | Tested version |
+| --- | --- | --- | --- |
+| cryptography | 46.0.5 | 50.0.0 | 50.0.2 |
+| idna | 3.11 | 3.15 | 3.20 |
+| oauthlib | 3.3.1 | 4.0.1 | 4.0.1 |
+| requests | 2.32.5 | 2.33.0 | 2.34.2 |
+| urllib3 | 2.6.3 | 2.8.0 | 2.8.0 |
+
+Both installation manifests now enforce these minimums, so running `./setup.sh`
+upgrades older installations too. Requests and urllib3 retain their current major
+version bounds. These constraints address advisories known at review time; they
+are not permanent security assurances. Dependabot's weekly checks remain enabled.
+The five tested upgrade wheels also passed PyPI hash and publishing-attestation
+verification. Runtime dependencies required by the upgrades were resolved normally.
+
+Validation: all **283 tests passed with 89% coverage**, including real mpv and
+GTK/Xvfb integration, using the updated local environment. `pip check` found no
+broken requirements. Auditing the fully enumerated installed production dependency
+closure (22 distributions, including extras) reported **no known vulnerabilities**.
+The separate fresh-install resolution audit also covered 22 distributions. These
+checks do not establish whether every previously reported vulnerability was reachable
+through QuietTube, and do not replace live YouTube verification. No real account,
+cookies, watch history or active player was used in testing. System PyGObject
+Python/GLib deprecation warnings remain unrelated to these upgrades.
+
 ## Pause, close and resume later — 26 November 2026
 
 At the maintainer's request, closing mpv while paused now retains the current
