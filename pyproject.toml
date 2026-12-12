@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 license = {file = "LICENSE"}
 authors = [{name = "Paulo Aboim Pinto"}]
 dependencies = [
-    "yt-dlp[default]==2026.11.23",
+    "yt-dlp[default]==2026.12.6",
     "SecretStorage==3.5.0; sys_platform == 'linux'",
     "google-auth==2.63.1",
     "google-auth-oauthlib==1.5.0",
