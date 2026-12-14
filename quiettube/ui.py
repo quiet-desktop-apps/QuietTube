@@ -1066,7 +1066,12 @@ class MainWindow(Gtk.ApplicationWindow):
         content.append(self.retry_saved_button)
         self.restart_failed_button = button("Start from beginning / live edge", lambda: recover(self.controller.restart_current))
         content.append(self.restart_failed_button)
-        self.skip_help_button = button("Skip this video and play next", lambda: recover(self.skip), "suggested-action")
+        self.defer_help_button = button("Keep for later and play next", lambda: recover(self.controller.defer_current), "suggested-action")
+        self.defer_help_button.set_sensitive(bool(self.controller.queue.upcoming))
+        content.append(self.defer_help_button)
+        content.append(label("Moves this video to the end of your queue, keeping its saved position. "
+                             "It is not marked watched; playback will try it again when its turn arrives.", "muted small", True))
+        self.skip_help_button = button("Skip this video and play next", lambda: recover(self.skip))
         self.skip_help_button.set_sensitive(bool(self.controller.queue.upcoming))
         content.append(self.skip_help_button)
         content.append(label("Skipping removes this item from the queue without marking it fully watched.", "muted small", True))

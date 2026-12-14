@@ -8,7 +8,7 @@ from .history_sync import PlaybackObservation
 class PlaybackController:
     """EOF or closing while playing advances; paused close and faults retain the item."""
 
-    PUBLIC_RETRY_ERRORS = frozenset({"segments", "format", "forbidden"})
+    PUBLIC_RETRY_ERRORS = frozenset({"segments", "format", "forbidden", "missing"})
 
     def __init__(self, store, player, changed=lambda: None, observe=lambda event: None):
         self.store = store
@@ -127,6 +127,17 @@ class PlaybackController:
         self.public_retry = False
         self.save()
         self.changed()
+
+    def defer_current(self):
+        """Explicitly keep this item's identity/position at the end and play next."""
+        if not self.queue.current or not self.queue.upcoming:
+            return
+        self.observation("boundary")
+        item = self.queue.current
+        # Pop first so a full upcoming queue remains within its bound.
+        self.queue.advance()
+        self.queue.upcoming.append(item)
+        self._start()
 
     def completes_current(self, event: PlayerEvent):
         return (event.generation == self.player.generation and self.queue.current is not None

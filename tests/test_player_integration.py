@@ -327,10 +327,11 @@ def queued_player(tmp_path, clip):
     return store, player, controller, seen, pump_until
 
 
-def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
+@pytest.mark.parametrize("status,category", [(403, "forbidden"), (404, "missing")])
+def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, status, category):
     class Forbidden(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_error(403)
+            self.send_error(status)
 
         def log_message(self, *args):
             pass
@@ -348,7 +349,8 @@ def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
 
     store = Store(tmp_path / "store")
     store.cookie_path.write_text("synthetic session")
-    player = LocalPlayer(events.put)
+    log = PlaybackLog(tmp_path / "logs")
+    player = LocalPlayer(events.put, log=log)
     controller = PlaybackController(store, player)
     controller.add(Video("11111111111", "Synthetic clip"))
     controller.add(Video("22222222222", "Next item"))
@@ -367,7 +369,10 @@ def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
             return controller.state == "playing" and controller.queue.current.position >= 0.6
 
         wait_for(pump)
-        assert [e.category for e in seen if e.kind == "error"] == ["forbidden"]
+        assert [e.category for e in seen if e.kind == "error"] == [category]
+        rows = [json.loads(line) for line in log.path.read_text().splitlines()]
+        assert any(row["event"] == "error" and row.get("category") == category for row in rows)
+        assert "http://" not in log.path.read_text()
         assert not any(e.kind in {"finished", "dismissed"} for e in seen)
         assert controller.public_retry
         assert controller.queue.current.key == key

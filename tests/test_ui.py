@@ -757,6 +757,41 @@ def test_format_failure_recovers_without_dialog_and_displays_public_stream(windo
     assert window.controller.queue.to_dict() == before
 
 
+def test_recovery_keep_for_later_preserves_item_and_guards_stale_dialog(window):
+    from quiettube.player import PlayerEvent
+    from quiettube.ui import DEMO_VIDEOS
+    from test_controller import FakePlayer
+    window.demo = False
+    window.player = window.controller.player = FakePlayer()
+    window.controller.queue.current = None
+    window.controller.queue.upcoming.clear()
+    window.controller.add(DEMO_VIDEOS[0])
+    window.controller.add(DEMO_VIDEOS[1])
+    window.play()
+    window.on_player(PlayerEvent(window.player.generation, "loaded"))
+    window.on_player(PlayerEvent(window.player.generation, "time-pos", 90))
+    window.on_player(PlayerEvent(window.player.generation, "error", "Unavailable", "missing"))
+    failed = window.controller.queue.current.to_dict()
+    window.queue_play_button.emit("clicked")
+    assert window.defer_help_button.get_sensitive()
+    stale = window.defer_help_button
+    stale.emit("clicked")
+    assert window.playback_help_window is None
+    assert window.controller.queue.current.video == DEMO_VIDEOS[1]
+    assert [item.to_dict() for item in window.controller.queue.upcoming] == [failed]
+    assert not window.store.completed_ids()
+    before = window.controller.queue.to_dict()
+    starts = len(window.player.starts)
+    stale.emit("clicked")
+    assert window.controller.queue.to_dict() == before == window.store.load_queue().to_dict()
+    assert len(window.player.starts) == starts
+    window.controller.remove(failed["key"])
+    window.on_player(PlayerEvent(window.player.generation, "error", "Unavailable"))
+    window.play()
+    assert not window.defer_help_button.get_sensitive()
+    window.playback_help_window.close()
+
+
 def test_playback_help_reconnects_active_session_in_each_account_mode(window, monkeypatch):
     from quiettube.player import PlayerEvent
     from quiettube.ui import DEMO_VIDEOS

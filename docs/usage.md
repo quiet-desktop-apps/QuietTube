@@ -253,7 +253,7 @@ worked. Updating to the pinned yt-dlp 2026.11.23 release restored playback with
 the same saved session; no browser launch or cookie replacement was needed.
 
 For a saved-session attempt that fails **before loading** with no playable
-format, HTTP 403, or discarded HLS segments, QuietTube retries once without
+format, HTTP 403/404, or discarded HLS segments, QuietTube retries once without
 playback cookies, at the requested position and quality. The status shows
 **Retrying without playback cookies**, then **Public stream** during playback.
 History sharing and account feeds keep using their configured account sessions.
@@ -451,12 +451,23 @@ self-updater or custom remote JavaScript downloads are enabled.
 
 ### Recovering a failed queue item
 
-If one item opens mpv and immediately fails while other videos play, use
-**Skip failed video** beside the error to continue with the next queued item.
-The failed item is not requeued or marked fully watched. Pressing Play/Play queue
-in the error state opens **Playback recovery**, with explicit actions to retry
-at the saved position, start from the beginning/live edge, or skip the item.
-These actions do not require signing into Google again.
+If one item opens mpv and immediately fails, pressing Play/Play queue opens
+**Playback recovery**. Choose **Keep for later and play next** to move that item
+to the end of the queue with its saved position intact. It is not marked watched.
+The next item starts, and the retained video will be tried again when its turn
+arrives. This action is available when another video is queued, and the ordering
+and saved position survive closing QuietTube.
+
+You can also retry at the saved position or start from the beginning/live edge.
+**Skip this video and play next** (or **Skip failed video** beside the error)
+removes the failed item without marking it fully watched. Use **Keep for later**
+if you want to retain it. These actions do not require signing into Google again.
+
+A media HTTP 404 can occur even when the video exists: the imported session can
+produce a stream address that the media server cannot serve. A public stream may
+still work, which is why QuietTube tries it once before asking for recovery.
+Reimporting browser cookies is not a guaranteed fix, and repeated manual retries
+cannot force YouTube to make a stream available.
 
 Recently ended live streams can expose very large fragment metadata and media
 segments that mpv cannot open. QuietTube strips unselected format metadata after

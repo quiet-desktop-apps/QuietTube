@@ -49,6 +49,7 @@ class PlaybackDiagnostics:
     MESSAGES = {
         "segments": "The stream skipped unavailable video segments. Playback stopped to avoid missing part of the video. Try Start over or another quality.",
         "forbidden": "YouTube rejected the media stream (HTTP 403). Try Play again for a fresh stream.",
+        "missing": "The media server returned HTTP 404 for the selected stream. This does not mean your session expired or the video was deleted. Retry later, or keep it for later and play next.",
         "limited": "YouTube is limiting requests (HTTP 429). Wait a few minutes before retrying.",
         "account": "YouTube requires a website session for this video. See Playback help for connection options.",
         "verification": "YouTube blocked playback with a browser-verification challenge. Signing in with Google OAuth again will not resolve it. See Playback help.",
@@ -79,6 +80,8 @@ class PlaybackDiagnostics:
             category = "verification"
         elif re.search(r"(?:http(?: error)?|server returned)\s+403\b", message):
             category = "forbidden"
+        elif re.search(r"(?:http(?: error)?|server returned)\s+404\b", message):
+            category = "missing"
         elif re.search(r"(?:http(?: error)?|server returned)\s+429\b", message):
             category = "limited"
         elif any(value in message for value in ("sign in to", "login required", "authentication required")):
@@ -93,7 +96,7 @@ class PlaybackDiagnostics:
             category = "format"
         elif any(value in message for value in ("error decoding", "invalid frame", "corrupt", "failed to decode")):
             category = "decode"
-        priority = ("unknown", "format", "stream", "metadata", "decode", "network", "account", "forbidden", "verification", "limited")
+        priority = ("unknown", "format", "stream", "metadata", "decode", "network", "missing", "account", "forbidden", "verification", "limited")
         if priority.index(category) > priority.index(self.category):
             self.category = category
         return category
@@ -131,6 +134,7 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
 
 class MpvPlayer:
     SNAPSHOT_INTERVAL = 10
+    ERROR_LOG_DRAIN_SECONDS = 0.5
     SNAPSHOT_PROPERTIES = ("audio-pts", "avsync", "decoder-frame-drop-count", "frame-drop-count",
                            "demuxer-cache-duration", "paused-for-cache", "seeking",
                            "video-codec", "hwdec-current", "current-vo")
@@ -186,6 +190,8 @@ class MpvPlayer:
 
     def _listen(self, process, socket_path, generation, url, position):
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        diagnostics = PlaybackDiagnostics()
+        error_deadline = None
         try:
             deadline = time.monotonic() + 12
             while generation == self.generation:
@@ -201,7 +207,6 @@ class MpvPlayer:
                 return
             connection.settimeout(0.25)
             self.connection = connection
-            diagnostics = PlaybackDiagnostics()
             self.command(["request_log_messages", "warn"])
             for index, name in enumerate(("time-pos", "duration", "pause"), 1):
                 self.command(["observe_property", index, name])
@@ -220,7 +225,10 @@ class MpvPlayer:
             last_warning = None
             warning_at = 0
             while generation == self.generation:
-                if self.log and time.monotonic() >= next_snapshot:
+                if error_deadline is not None and time.monotonic() >= error_deadline:
+                    self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+                    return
+                if error_deadline is None and self.log and time.monotonic() >= next_snapshot:
                     if pending_snapshot:
                         self._log("snapshot", generation, **snapshot)
                     pending_snapshot = set(range(len(self.SNAPSHOT_PROPERTIES)))
@@ -230,6 +238,8 @@ class MpvPlayer:
                 try:
                     chunk = connection.recv(65536)
                 except socket.timeout:
+                    if error_deadline is not None:
+                        break
                     if process.poll() is not None:
                         break
                     continue
@@ -247,6 +257,11 @@ class MpvPlayer:
                         continue
                     name = event.get("event")
                     request = event.get("request_id")
+                    # end-file establishes failure, but mpv prioritizes core
+                    # events over its separate log queue. Drain late diagnostics
+                    # briefly; do not accept progress/EOF for the failed stream.
+                    if error_deadline is not None and name != "log-message":
+                        continue
                     if request == 100 and event.get("error") != "success":
                         ended = True
                         self._emit(generation, "error", "The video player rejected the playback request. Check your mpv installation. Your queue is preserved.")
@@ -305,11 +320,16 @@ class MpvPlayer:
                             self._emit(generation, "finished")
                         elif reason == "error":
                             ended = True
-                            self._emit(generation, "error", diagnostics.error(), diagnostics.category)
-            if not ended:
+                            error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+            if error_deadline is not None:
+                self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+            elif not ended:
                 self._emit(generation, "closed")
         except OSError:
-            self._emit(generation, "closed")
+            if error_deadline is not None:
+                self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+            else:
+                self._emit(generation, "closed")
         finally:
             self._log("ipc_closed", generation, exit_code=process.poll())
             connection.close()

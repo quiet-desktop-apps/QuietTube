@@ -20,7 +20,7 @@ class PlaybackLog:
                "pause_seconds", "exit_code"}
     FLAGS = {"pause", "seeking", "paused-for-cache", "session_playback"}
     ENUMS = {
-        "category": {"unknown", "forbidden", "limited", "account", "verification", "network", "format", "stream", "metadata", "decode", "segments"},
+        "category": {"unknown", "forbidden", "missing", "limited", "account", "verification", "network", "format", "stream", "metadata", "decode", "segments"},
         "video-codec": {"vp9", "h264", "av1", "hevc", "other"},
         "hwdec-current": {"no", "vaapi", "vaapi-copy", "vulkan", "vulkan-copy", "nvdec", "nvdec-copy", "other"},
         "current-vo": {"gpu", "gpu-next", "x11", "null", "other"},

@@ -3,6 +3,39 @@
 Verified on 7 November 2026 on this Linux workstation. The historical playback checks below predate the independent public repository.
 No binary packages for other distributions were produced by these checks.
 
+## Failed-video recovery — 14 December 2026
+
+A maintainer-reported startup failure reproduced as HTTP 404 from a selected
+media stream with an imported session. The same video played without playback
+cookies. This did not establish that the account session was expired: extraction
+succeeded in both modes. No dependency update was needed for this recovery.
+
+Regression testing also exposed mpv delivering `end-file: error` before its
+diagnostic log events. QuietTube previously classified that failure too early as
+unknown and missed its public-stream fallback. It now briefly drains diagnostics
+after the explicit failure, with a bounded deadline, while rejecting subsequent
+progress/completion events from that failed stream. Only fixed error categories
+reach the log; raw URLs, cookies and diagnostic text remain excluded. HTTP 404
+now triggers the existing single public retry before loading, preserving the
+requested position and quality. A second failure stops; rate limits and account
+challenges do not trigger this retry.
+
+**Keep for later and play next** moves the current item to the queue's end without
+marking it completed or losing its identity/position. Tests cover duplicates, a
+full 1,000-item upcoming queue, persistence across restart, stale callbacks and
+dialogs, and the no-next-item case. Existing buffer and queue bounds remain.
+
+A separate live diagnostic using a temporary session copy and isolated queue
+reproduced HTTP 404, automatically switched to public playback, and reached two
+seconds of playback with the current item retained. It did not modify the real
+queue/history or submit watch-history updates. This is a short playback check,
+not a guarantee of future YouTube availability or complete-video playback.
+Deterministic tests use synthetic sessions and local media only.
+
+Validation: `./test.sh` passed **301 tests with 90% coverage**, including real
+mpv HTTP 403/404 recovery, synthetic out-of-order IPC diagnostics and GTK/Xvfb
+recovery controls. The existing system PyGObject deprecation warnings remain.
+
 ## Dependency security review — 29 November 2026
 
 The maintainer requested review and merge of the pending dependency and playback
