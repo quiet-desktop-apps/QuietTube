@@ -25,16 +25,45 @@ marking it completed or losing its identity/position. Tests cover duplicates, a
 full 1,000-item upcoming queue, persistence across restart, stale callbacks and
 dialogs, and the no-next-item case. Existing buffer and queue bounds remain.
 
-A separate live diagnostic using a temporary session copy and isolated queue
-reproduced HTTP 404, automatically switched to public playback, and reached two
-seconds of playback with the current item retained. It did not modify the real
-queue/history or submit watch-history updates. This is a short playback check,
-not a guarantee of future YouTube availability or complete-video playback.
-Deterministic tests use synthetic sessions and local media only.
+The initial isolated, headless check reported loading and two seconds of progress,
+but did not verify the picture. A follow-up after the maintainer still experienced
+failure established that mpv can report loading/progress with only audio working.
+That initial check was insufficient evidence of complete playback.
 
 Validation: `./test.sh` passed **301 tests with 90% coverage**, including real
 mpv HTTP 403/404 recovery, synthetic out-of-order IPC diagnostics and GTK/Xvfb
 recovery controls. The existing system PyGObject deprecation warnings remain.
+
+### Follow-up: media retries and picture verification
+
+The same fresh playlist address alternated between HTTP 404 and a valid video
+stream in consecutive requests. Reconnecting the website session or changing
+extractor versions did not reliably solve it. FFmpeg now retries a media-open
+HTTP 404 twice with its short exponential backoff (`reconnect_delay_max=2`).
+Persistent 404, forbidden and rate-limited cases are covered by local HTTP tests;
+403 and 429 do not trigger transport retries. No buffering limits or dependency
+pins changed.
+
+QuietTube also waits for mpv's video-codec reply before accepting `file-loaded`.
+Audio-only fallback and EOF before verification are failures, preserving the
+queued item. Initial progress is retained in one pending value and delivered only
+after video verification, including when the player starts paused.
+
+A separate isolated live check of the affected video, using the installed
+yt-dlp 2026.11.23 and the desktop Node.js runtime, reached **30 seconds at 720p**
+through the saved-session path. Audio decoding was confirmed, two rendered frames
+changed, and playback continued after a backward-seek request. A prior public
+check reached 12 seconds with audio and changing video frames at 360p. No real
+queue/history was modified, and no history-sharing requests were submitted.
+These checks establish short-term recovery, not guaranteed full-video playback
+or future YouTube availability. Deterministic tests use synthetic accounts and
+local media only.
+
+Follow-up validation: `./test.sh` passed **310 tests with 90% coverage**. The added
+real-mpv checks cover two transient 404 responses followed by success and resume,
+persistent 404 stopping after two retries, no transport retries on 403/429, and an
+audio-only file retaining the current queue item. Protocol tests cover the video
+confirmation reply, initial paused position, and EOF before verification.
 
 ## Dependency security review — 29 November 2026
 

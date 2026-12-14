@@ -247,6 +247,16 @@ of the account dialog when OAuth is selected.
 
 ### Automatic recovery before opening a browser
 
+QuietTube briefly retries an HTTP 404 at the media-request level: up to two
+retries with a short backoff for each failed open. This handles a reproduced
+case where the same fresh playlist alternated between 404 and working video.
+HTTP 403 and 429 do not trigger these transport retries. Persistent failures
+still stop; this is not a continuous reconnect loop.
+
+mpv can sometimes load audio even when the picture failed. QuietTube verifies
+that a video codec is present before reporting playback as loaded. An audio-only
+fallback is treated as a failure and cannot consume the queued video as watched.
+
 Not every playback failure means the session expired. On 25 November 2026, the
 saved-session extractor returned no playable format while the public stream
 worked. Updating to the pinned yt-dlp 2026.11.23 release restored playback with

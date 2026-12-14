@@ -70,3 +70,29 @@ def test_terminal_failure_drain_is_bounded_even_with_continuous_logs(monkeypatch
     player._listen(SimpleNamespace(poll=lambda: None), "unused.sock", 0, "synthetic", 0)
     assert [(event.kind, event.category) for event in events] == [("error", "unknown")]
     assert reads < 10
+
+
+@pytest.mark.parametrize("codec,early_eof", [("h264", False), (None, False), ("h264", True), ("h264", "before_load")])
+def test_video_must_be_verified_before_progress_or_completion(monkeypatch, codec, early_eof):
+    messages = [{"event": "file-loaded"},
+                {"event": "property-change", "name": "time-pos", "data": 42}]
+    if early_eof:
+        messages.insert(0 if early_eof == "before_load" else len(messages), {"event": "end-file", "reason": "eof"})
+    messages += [{"request_id": 101, "error": "success" if codec else "property unavailable", "data": codec},
+                 {"event": "end-file", "reason": "eof"}]
+    chunks = iter([(json.dumps(message) + "\n").encode() for message in messages] + [b""])
+    class Connection:
+        def connect(self, path): pass
+        def settimeout(self, timeout): pass
+        def sendall(self, data): pass
+        def close(self): pass
+        def recv(self, size): return next(chunks)
+    monkeypatch.setattr("quiettube.player.socket.socket", lambda *args: Connection())
+    events = []
+    player = MpvPlayer(events.append)
+    player._listen(SimpleNamespace(poll=lambda: None), "unused.sock", 0, "synthetic", 42)
+    if codec and not early_eof:
+        assert [e.kind for e in events] == ["loaded", "time-pos", "finished"]
+        assert events[1].value == 42
+    else:
+        assert [(e.kind, e.category) for e in events] == [("error", "stream")]

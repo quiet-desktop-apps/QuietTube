@@ -116,6 +116,10 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
         # Automatic GPU decoding can report success while displaying corrupt
         # VP9 frames. Software decoding keeps the HLS fix without that path.
         "--hwdec=no", "--cache=yes", "--cache-secs=20",
+        # A fresh YouTube playlist can intermittently return 404, then work at
+        # the same URL. FFmpeg's 0, 1, 3... backoff stops above this limit: two
+        # retries, rather than repeatedly restarting extraction/the whole item.
+        "--stream-lavf-o=reconnect_on_http_error=404,reconnect_delay_max=2",
         "--demuxer-max-bytes=64MiB", "--demuxer-max-back-bytes=8MiB",
         "--save-position-on-quit=no", "--keep-open=no", "--autofit=960x540",
         f"--ytdl-format={selected_format}",
@@ -218,6 +222,9 @@ class MpvPlayer:
                 return
             buffer = b""
             ended = False
+            checking_video = False
+            video_verified = False
+            pending_position = None
             snapshot = {}
             pending_snapshot = set()
             next_snapshot = 0
@@ -266,6 +273,23 @@ class MpvPlayer:
                         ended = True
                         self._emit(generation, "error", "The video player rejected the playback request. Check your mpv installation. Your queue is preserved.")
                         return
+                    if request == 101 and checking_video:
+                        checking_video = False
+                        if event.get("error") == "success" and event.get("data"):
+                            video_verified = True
+                            self._emit(generation, "loaded")
+                            if pending_position is not None:
+                                self._emit(generation, "time-pos", pending_position)
+                                pending_position = None
+                        else:
+                            # mpv can load just the audio after its video URL
+                            # fails. Never count that as a successfully watched
+                            # video or allow its eventual EOF to consume it.
+                            if diagnostics.category == "unknown":
+                                diagnostics.category = "stream"
+                            ended = True
+                            error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+                        continue
                     if isinstance(request, int) and 1000 <= request < 1000 + len(self.SNAPSHOT_PROPERTIES):
                         index = request - 1000
                         prop = self.SNAPSHOT_PROPERTIES[index]
@@ -289,10 +313,18 @@ class MpvPlayer:
                             last_warning, warning_at = category, now
                     elif name == "file-loaded":
                         next_snapshot = 0
-                        self._emit(generation, "loaded")
+                        checking_video = True
+                        video_verified = False
+                        pending_position = None
+                        if not self.command(["get_property", "video-codec"], request_id=101):
+                            self._emit(generation, "error", "The player could not verify its video track. Your queue is preserved.")
+                            return
                     elif name in {"seek", "playback-restart"}:
                         self._log("seek" if name == "seek" else "seeked", generation, **snapshot)
                     elif name == "property-change" and event.get("data") is not None:
+                        if checking_video and event.get("name") == "time-pos":
+                            pending_position = event["data"]
+                            continue
                         if event["name"] in {"time-pos", "duration", "pause"}:
                             snapshot[event["name"]] = event["data"]
                         if event["name"] == "pause":
@@ -317,7 +349,12 @@ class MpvPlayer:
                             return
                         elif reason == "eof":
                             ended = True
-                            self._emit(generation, "finished")
+                            if not video_verified:
+                                if diagnostics.category == "unknown":
+                                    diagnostics.category = "stream"
+                                error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+                            else:
+                                self._emit(generation, "finished")
                         elif reason == "error":
                             ended = True
                             error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS

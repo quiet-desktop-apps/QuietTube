@@ -121,6 +121,81 @@ def test_real_mpv_missing_file_emits_error_not_completion(tmp_path):
         player.stop()
 
 
+@pytest.mark.parametrize("failures,status,expected", [(2, 404, 3), (99, 404, 3), (99, 403, 1), (99, 429, 1)])
+def test_media_http_retries_recover_or_stop_with_a_bound(clip, tmp_path, failures, status, expected):
+    requests = []
+    class Media(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if len(requests) <= failures:
+                self.send_error(status)
+            else:
+                # SimpleHTTPRequestHandler does not implement byte ranges.
+                # Serve them so the resume assertion exercises a seekable URL.
+                data = clip.read_bytes()
+                requested = self.headers.get("Range")
+                offset = int(requested.split("=", 1)[1].split("-", 1)[0]) if requested else 0
+                self.send_response(206 if requested else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                if requested:
+                    self.send_header("Content-Range", f"bytes {offset}-{len(data)-1}/{len(data)}")
+                self.send_header("Content-Length", str(len(data)-offset))
+                self.end_headers()
+                self.wfile.write(data[offset:])
+        def log_message(self, *args): pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Media, directory=str(tmp_path)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    events = []
+    player = MpvPlayer(events.append)
+    try:
+        player.start(f"http://127.0.0.1:{server.server_port}/{clip.name}", position=0.6,
+                     extra_args=["--vo=null", "--ao=null", "--force-window=no", "--ytdl=no", "--pause=yes"])
+        wait_for(lambda: any(e.kind in {"loaded", "error"} for e in events))
+        assert len(requests) >= expected if failures == 2 else len(requests) == expected
+        if failures == 2:
+            assert any(e.kind == "loaded" for e in events)
+            wait_for(lambda: any(e.kind == "time-pos" and e.value >= .5 for e in events))
+            assert not any(e.kind in {"error", "finished"} for e in events)
+        else:
+            assert any(e.kind == "error" for e in events)
+            assert not any(e.kind in {"loaded", "finished"} for e in events)
+    finally:
+        player.stop()
+        server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+def test_audio_only_load_is_error_and_does_not_consume_queue(tmp_path):
+    audio = tmp_path / "audio.wav"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=1", str(audio)], check=True)
+    events = SimpleQueue()
+    class AudioOnly(MpvPlayer):
+        def start(self, url, position=0, height=720, session=None):
+            return super().start(str(audio), position, height,
+                                 extra_args=["--vo=null", "--ao=null", "--force-window=no"])
+    store = Store(tmp_path / "store")
+    player = AudioOnly(events.put)
+    controller = PlaybackController(store, player)
+    controller.add(Video("11111111111", "Video whose picture failed"))
+    controller.add(Video("22222222222", "Next video"))
+    seen = []
+    try:
+        controller.play()
+        before = controller.queue.to_dict()
+        def pump():
+            while not events.empty():
+                event = events.get(); seen.append(event); controller.event(event)
+            return controller.state == "error"
+        wait_for(pump)
+        assert controller.queue.to_dict() == before == store.load_queue().to_dict()
+        assert not store.completed_ids()
+        assert not any(e.kind in {"loaded", "finished"} for e in seen)
+    finally:
+        controller.close(); store.close()
+
+
 def test_stopping_player_does_not_emit_completion(clip):
     events = []
     player = MpvPlayer(events.append)
