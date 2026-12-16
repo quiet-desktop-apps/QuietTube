@@ -216,6 +216,25 @@ def test_player_has_explicit_buffer_bounds_and_safe_arguments():
         mpv_command("/tmp/test.sock", 999)
 
 
+def test_compatibility_client_is_explicit_cookie_free_and_keeps_quality_limit(tmp_path):
+    normal = mpv_command("/tmp/test.sock", 1080)
+    fallback = mpv_command("/tmp/test.sock", 1080, compatibility=True)
+    assert not any("player_client=" in arg for arg in normal)
+    raw = next(arg for arg in fallback if arg.startswith("--ytdl-raw-options="))
+    assert "extractor-args=youtube:player_client=tv_simply" in raw
+    assert "cookies=" not in raw
+    assert "js-runtimes=node" in raw
+    assert "parse-metadata=" in raw
+    assert next(arg for arg in fallback if arg.startswith("--ytdl-format=")) == next(
+        arg for arg in normal if arg.startswith("--ytdl-format="))
+    with pytest.raises(ValueError, match="cookies"):
+        mpv_command("/tmp/test.sock", 1080, tmp_path / "synthetic.txt", compatibility=True)
+    player = MpvPlayer(lambda event: None)
+    with pytest.raises(ValueError, match="cookies"):
+        player.start("https://example.invalid", session=tmp_path / "synthetic.txt", compatibility=True)
+    assert player.process is None
+
+
 def test_rendered_vp9_hls_frames_survive_start_and_seek(tmp_path):
     """Check actual pixels, not merely loaded/time-pos events, on the HLS path."""
     playlist = tmp_path / "sample.m3u8"
@@ -327,7 +346,7 @@ def test_missing_hls_opening_segments_never_become_watch_progress(tmp_path, reco
     events = SimpleQueue()
 
     class LocalPlayer(MpvPlayer):
-        def start(self, url, position=0, height=720, session=None):
+        def start(self, url, position=0, height=720, session=None, *, compatibility=False):
             route = "working" if recover_public and session is None else "broken"
             return super().start(f"http://127.0.0.1:{server.server_port}/{route}/sample.m3u8",
                                  position, height,
@@ -357,7 +376,7 @@ def test_missing_hls_opening_segments_never_become_watch_progress(tmp_path, reco
 
         wait_for(pump, timeout=15)
         failures = [e for e in seen if e.kind == "error"]
-        assert len(failures) == 1
+        assert len(failures) == (1 if recover_public else 2)
         assert failures[0].category == "segments"
         assert failures[0].generation == first_generation
         assert not any(e.kind in {"finished", "dismissed"} for e in seen)
@@ -403,7 +422,8 @@ def queued_player(tmp_path, clip):
 
 
 @pytest.mark.parametrize("status,category", [(403, "forbidden"), (404, "missing")])
-def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, status, category):
+@pytest.mark.parametrize("compatibility_required", [False, True])
+def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, status, category, compatibility_required):
     class Forbidden(BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_error(status)
@@ -417,9 +437,11 @@ def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, sta
     events = SimpleQueue()
 
     class LocalPlayer(MpvPlayer):
-        def start(self, url, position=0, height=720, session=None):
-            source = f"http://127.0.0.1:{server.server_port}/rejected" if session else str(clip)
+        def start(self, url, position=0, height=720, session=None, *, compatibility=False):
+            rejected = session or (compatibility_required and not compatibility)
+            source = f"http://127.0.0.1:{server.server_port}/rejected" if rejected else str(clip)
             return super().start(source, position, height,
+                                 compatibility=compatibility,
                                  extra_args=["--vo=null", "--ao=null", "--force-window=no", "--ytdl=no"])
 
     store = Store(tmp_path / "store")
@@ -444,12 +466,14 @@ def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, sta
             return controller.state == "playing" and controller.queue.current.position >= 0.6
 
         wait_for(pump)
-        assert [e.category for e in seen if e.kind == "error"] == [category]
+        assert [e.category for e in seen if e.kind == "error"] == [category] * (2 if compatibility_required else 1)
         rows = [json.loads(line) for line in log.path.read_text().splitlines()]
         assert any(row["event"] == "error" and row.get("category") == category for row in rows)
         assert "http://" not in log.path.read_text()
         assert not any(e.kind in {"finished", "dismissed"} for e in seen)
         assert controller.public_retry
+        assert controller.compatibility_retry == compatibility_required
+        assert any(row.get("compatibility") for row in rows) == compatibility_required
         assert controller.queue.current.key == key
         assert controller.queue.upcoming[0].video.id == "22222222222"
         assert not store.completed_ids()

@@ -737,7 +737,8 @@ def test_failed_queue_offers_recovery_and_skip_does_not_requeue(window):
     assert not window.skip_failed_button.get_visible()
 
 
-def test_format_failure_recovers_without_dialog_and_displays_public_stream(window):
+@pytest.mark.parametrize("compatibility", [False, True])
+def test_format_failure_recovers_without_dialog_and_displays_public_stream(window, compatibility):
     from quiettube.player import PlayerEvent
     from quiettube.ui import DEMO_VIDEOS
     from test_controller import FakePlayer
@@ -751,9 +752,15 @@ def test_format_failure_recovers_without_dialog_and_displays_public_stream(windo
     assert window.player.starts[-1][3] is None
     assert window.playback_help_window is None
     assert not window.playback_help_button.get_visible()
+    if compatibility:
+        window.on_player(PlayerEvent(window.player.generation, "error", "No format", "format"))
+        assert window.controller.state == "loading"
+        assert "alternate stream" in window.status.get_text()
     window.on_player(PlayerEvent(window.player.generation, "loaded"))
     assert window.queue_play_button.get_label() == "Play queue"
-    assert "Public stream" in window.now_detail.get_text()
+    assert ("Compatibility stream" if compatibility else "Public stream") in window.now_detail.get_text()
+    if compatibility:
+        assert "Quality may be lower" in window.now_detail.get_text()
     assert window.controller.queue.to_dict() == before
 
 

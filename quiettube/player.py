@@ -105,7 +105,10 @@ class PlaybackDiagnostics:
         return self.MESSAGES[self.category] + " Your video, position and queue are preserved."
 
 
-def mpv_command(socket_path: str, height: int, session: Path | None = None) -> list[str]:
+def mpv_command(socket_path: str, height: int, session: Path | None = None,
+                *, compatibility: bool = False) -> list[str]:
+    if compatibility and session:
+        raise ValueError("Compatibility playback must not receive account cookies")
     selected_format = playback_format(height)
     extractor = Path(sys.executable).parent / "yt-dlp"
     if not extractor.exists():
@@ -130,6 +133,10 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
     # alternative format. Drop only unselected formats after selection, keeping
     # requested_formats/fragments intact for mpv's DASH/EDL playback.
     raw_options = "js-runtimes=node,parse-metadata=after_video::(?P<formats>)"
+    if compatibility:
+        # A different supported extractor client can offer usable streams when
+        # the default clients' media URLs fail. Availability/quality may be lower.
+        raw_options += ",extractor-args=youtube:player_client=tv_simply"
     if session:
         raw_options += f",cookies={session}"
     command.append(f"--ytdl-raw-options={raw_options}")
@@ -164,11 +171,14 @@ class MpvPlayer:
             self.log.write(event, generation, **fields)
 
     def start(self, url: str, position: float = 0, height: int = 720,
-              session: Path | None = None, extra_args: list[str] | None = None) -> int:
+              session: Path | None = None, extra_args: list[str] | None = None,
+              *, compatibility: bool = False) -> int:
+        if compatibility and session:
+            raise ValueError("Compatibility playback must not receive account cookies")
         self.stop()
         generation = self.generation
         self._log("start", generation, position=position, height=height,
-                  session_playback=bool(session and session.is_file()))
+                  session_playback=bool(session and session.is_file()), compatibility=compatibility)
         self.temp = tempfile.TemporaryDirectory(prefix="quiettube-player-")
         socket_path = str(Path(self.temp.name) / "mpv.sock")
         private_session = None
@@ -177,7 +187,7 @@ class MpvPlayer:
             atomic_private_write(private_session, session.read_bytes())
         try:
             process = subprocess.Popen(
-                mpv_command(socket_path, height, private_session) + (extra_args or []),
+                mpv_command(socket_path, height, private_session, compatibility=compatibility) + (extra_args or []),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )

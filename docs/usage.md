@@ -297,8 +297,18 @@ If loading failed before playback started and the attempt used a saved website
 session, QuietTube makes **one fresh attempt without playback cookies** at the
 same position. Cookie-free playback worked for the reported
 video; it is not guaranteed for every video. A public stream may still be blocked,
-or the video may require authentication. A second failure opens the usual recovery
-options without consuming the queue item. Account connections and history-sharing
+or the video may require authentication. If default public playback also fails
+with a media/format error, QuietTube makes **one final compatibility-stream
+attempt** using yt-dlp's `tv_simply` client without cookies. The status shows
+**Compatibility stream · Quality may be lower**: this source delivered 360p in
+the reported case despite a 720p preference. The selected quality remains an upper
+limit; the preference is not changed. This also applies when the initial attempt
+already had no playback session. There are at most three extraction attempts
+(normal, public if needed, compatibility), not an endless retry loop.
+
+If compatibility playback fails, the usual recovery options remain available
+without consuming the queue item. Rate limits, sign-in challenges and network
+failures do not trigger these automatic attempts. Account connections and history-sharing
 preferences are unchanged; enabled history sharing still uses its saved session
 independently. The next video uses the normal playback connection again.
 
@@ -475,7 +485,9 @@ if you want to retain it. These actions do not require signing into Google again
 
 A media HTTP 404 can occur even when the video exists: the imported session can
 produce a stream address that the media server cannot serve. A public stream may
-still work, which is why QuietTube tries it once before asking for recovery.
+still work. QuietTube tries default public playback, then one distinct
+compatibility source before asking for recovery. Compatibility playback may have
+lower resolution; the player status identifies it. Neither source is guaranteed.
 Reimporting browser cookies is not a guaranteed fix, and repeated manual retries
 cannot force YouTube to make a stream available.
 

@@ -25,6 +25,7 @@ class PlaybackController:
         self._paused = False
         self._load_position = 0.0
         self.public_retry = False
+        self.compatibility_retry = False
         self.height = store.get("quality", 720)
         if self.height not in {480, 720, 1080, 1440, 2160}:
             self.height = 720
@@ -83,8 +84,9 @@ class PlaybackController:
                 self.queue.advance()
             self._start()
 
-    def _start(self, *, public=False):
-        self.public_retry = public
+    def _start(self, *, public=False, compatibility=False):
+        self.public_retry = public or compatibility
+        self.compatibility_retry = compatibility
         self.error = ""
         self.error_category = ""
         self.duration = 0
@@ -98,10 +100,11 @@ class PlaybackController:
             self.state = "loading"
             item = self.queue.current
             self._load_position = item.position
-            session = None if public else self.store.playback_session()
+            session = None if self.public_retry else self.store.playback_session()
             self._session_playback = bool(session and session.is_file())
             self.observation("start")
-            self.player.start(item.video.url, item.position, self.height, session)
+            options = {"compatibility": True} if compatibility else {}
+            self.player.start(item.video.url, item.position, self.height, session, **options)
         self.changed()
 
     def next(self, completed=False):
@@ -125,6 +128,7 @@ class PlaybackController:
         self.error = self.error_category = ""
         self.duration = 0
         self.public_retry = False
+        self.compatibility_retry = False
         self.save()
         self.changed()
 
@@ -188,6 +192,12 @@ class PlaybackController:
                 # account/history sessions and the queue remain unchanged.
                 self.observation("boundary")
                 self._start(public=True)
+                return
+            if event.category in self.PUBLIC_RETRY_ERRORS and not self._loaded and not self.compatibility_retry:
+                # Default cookie-free streams can fail too. Try one distinct
+                # client, then stop; never re-enter the normal/public attempts.
+                self.observation("boundary")
+                self._start(compatibility=True)
                 return
             self.observation("boundary")
             self.player.stop()

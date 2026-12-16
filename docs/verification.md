@@ -3,6 +3,39 @@
 Verified on 7 November 2026 on this Linux workstation. The historical playback checks below predate the independent public repository.
 No binary packages for other distributions were produced by these checks.
 
+## Recurring media failure — 16 December 2026
+
+The earlier recovery was insufficient: the running build recorded repeated
+HTTP 404 failures from both session-backed and default public streams. Reimporting
+the account did not resolve those media requests. Isolated direct-stream probes
+also failed with HTTP 403 using both installed yt-dlp 2026.11.23 and stable
+2026.12.12. This does not identify an expired account or a deleted video.
+
+An explicit, cookie-free `tv_simply` client played the affected video with sound
+and changing rendered frames at 360p on both extractor versions. A longer check
+with 2026.12.12 started at 30 seconds, requested a backward seek to 5 seconds,
+and continued past 65 seconds with decoded audio and changing frames. The same
+longer check then passed with the implemented compatibility option and the
+installed 2026.11.23 extractor (about 74 seconds elapsed, 360p, stereo audio).
+These are
+short live checks, not proof of full-video or overnight reliability. No real queue
+or history was changed and no history-sharing requests were sent.
+
+QuietTube now attempts this distinct compatibility source once after default
+public playback fails before loading. It preserves the requested resume point,
+quality ceiling, queue identity, account and history preferences. The UI labels
+the quality trade-off and private logs record a boolean `compatibility` flag.
+No extra browser, proxy, background prefetch or larger buffers were introduced.
+The installed extractor also supported the source, so dependency pins are unchanged.
+
+Deterministic coverage includes bounded attempts for all recoverable categories,
+retained positions after provisional zero progress, account isolation, reset on
+reload/next video, real mpv HTTP failures followed by compatibility recovery,
+and the GTK status. All automated tests use synthetic accounts and local media.
+
+Validation: `./test.sh` passed **317 tests with 90% coverage**. Existing system
+PyGObject deprecation warnings remain. `git diff --check` passed.
+
 ## Failed-video recovery — 14 December 2026
 
 A maintainer-reported startup failure reproduced as HTTP 404 from a selected

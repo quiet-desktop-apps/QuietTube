@@ -18,7 +18,7 @@ class PlaybackLog:
     NUMBERS = {"position", "height", "time-pos", "duration", "audio-pts", "avsync",
                "decoder-frame-drop-count", "frame-drop-count", "demuxer-cache-duration",
                "pause_seconds", "exit_code"}
-    FLAGS = {"pause", "seeking", "paused-for-cache", "session_playback"}
+    FLAGS = {"pause", "seeking", "paused-for-cache", "session_playback", "compatibility"}
     ENUMS = {
         "category": {"unknown", "forbidden", "missing", "limited", "account", "verification", "network", "format", "stream", "metadata", "decode", "segments"},
         "video-codec": {"vp9", "h264", "av1", "hevc", "other"},

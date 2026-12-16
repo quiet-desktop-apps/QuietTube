@@ -957,6 +957,8 @@ class MainWindow(Gtk.ApplicationWindow):
             position = duration_label(current.position) or "0:00"
             duration = duration_label(self.controller.duration or current.video.duration) or "—"
             source = " · Public stream" if self.controller.public_retry else ""
+            if self.controller.compatibility_retry:
+                source = " · Compatibility stream · Quality may be lower"
             self.now_detail.set_text(f"{self.controller.state.capitalize()} · {position} / {duration} · {current.video.channel}{source}")
         else:
             self.now_detail.set_text("Playback opens in a lightweight mpv window.")
@@ -972,6 +974,8 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_status(self.controller.error, True)
         elif self.controller.state == "loading" and current:
             action = "Retrying without playback cookies" if self.controller.public_retry else "Opening"
+            if self.controller.compatibility_retry:
+                action = "Trying an alternate stream (quality may be lower)"
             self.set_status(f"{action}: {current.video.title}")
         signature = tuple(item.key for item in queue.upcoming)
         if signature != self.queue_signature:
