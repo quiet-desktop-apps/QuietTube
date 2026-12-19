@@ -49,6 +49,7 @@ class PlaybackDiagnostics:
     MESSAGES = {
         "segments": "The stream skipped unavailable video segments. Playback stopped to avoid missing part of the video. Try Start over or another quality.",
         "forbidden": "YouTube rejected the media stream (HTTP 403). Try Play again for a fresh stream.",
+        "missing": "The media server returned HTTP 404 for the selected stream. This does not mean your session expired or the video was deleted. Retry later, or keep it for later and play next.",
         "limited": "YouTube is limiting requests (HTTP 429). Wait a few minutes before retrying.",
         "account": "YouTube requires a website session for this video. See Playback help for connection options.",
         "verification": "YouTube blocked playback with a browser-verification challenge. Signing in with Google OAuth again will not resolve it. See Playback help.",
@@ -79,6 +80,8 @@ class PlaybackDiagnostics:
             category = "verification"
         elif re.search(r"(?:http(?: error)?|server returned)\s+403\b", message):
             category = "forbidden"
+        elif re.search(r"(?:http(?: error)?|server returned)\s+404\b", message):
+            category = "missing"
         elif re.search(r"(?:http(?: error)?|server returned)\s+429\b", message):
             category = "limited"
         elif any(value in message for value in ("sign in to", "login required", "authentication required")):
@@ -93,7 +96,7 @@ class PlaybackDiagnostics:
             category = "format"
         elif any(value in message for value in ("error decoding", "invalid frame", "corrupt", "failed to decode")):
             category = "decode"
-        priority = ("unknown", "format", "stream", "metadata", "decode", "network", "account", "forbidden", "verification", "limited")
+        priority = ("unknown", "format", "stream", "metadata", "decode", "network", "missing", "account", "forbidden", "verification", "limited")
         if priority.index(category) > priority.index(self.category):
             self.category = category
         return category
@@ -102,7 +105,10 @@ class PlaybackDiagnostics:
         return self.MESSAGES[self.category] + " Your video, position and queue are preserved."
 
 
-def mpv_command(socket_path: str, height: int, session: Path | None = None) -> list[str]:
+def mpv_command(socket_path: str, height: int, session: Path | None = None,
+                *, compatibility: bool = False) -> list[str]:
+    if compatibility and session:
+        raise ValueError("Compatibility playback must not receive account cookies")
     selected_format = playback_format(height)
     extractor = Path(sys.executable).parent / "yt-dlp"
     if not extractor.exists():
@@ -113,6 +119,10 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
         # Automatic GPU decoding can report success while displaying corrupt
         # VP9 frames. Software decoding keeps the HLS fix without that path.
         "--hwdec=no", "--cache=yes", "--cache-secs=20",
+        # A fresh YouTube playlist can intermittently return 404, then work at
+        # the same URL. FFmpeg's 0, 1, 3... backoff stops above this limit: two
+        # retries, rather than repeatedly restarting extraction/the whole item.
+        "--stream-lavf-o=reconnect_on_http_error=404,reconnect_delay_max=2",
         "--demuxer-max-bytes=64MiB", "--demuxer-max-back-bytes=8MiB",
         "--save-position-on-quit=no", "--keep-open=no", "--autofit=960x540",
         f"--ytdl-format={selected_format}",
@@ -123,6 +133,10 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
     # alternative format. Drop only unselected formats after selection, keeping
     # requested_formats/fragments intact for mpv's DASH/EDL playback.
     raw_options = "js-runtimes=node,parse-metadata=after_video::(?P<formats>)"
+    if compatibility:
+        # A different supported extractor client can offer usable streams when
+        # the default clients' media URLs fail. Availability/quality may be lower.
+        raw_options += ",extractor-args=youtube:player_client=tv_simply"
     if session:
         raw_options += f",cookies={session}"
     command.append(f"--ytdl-raw-options={raw_options}")
@@ -131,6 +145,7 @@ def mpv_command(socket_path: str, height: int, session: Path | None = None) -> l
 
 class MpvPlayer:
     SNAPSHOT_INTERVAL = 10
+    ERROR_LOG_DRAIN_SECONDS = 0.5
     SNAPSHOT_PROPERTIES = ("audio-pts", "avsync", "decoder-frame-drop-count", "frame-drop-count",
                            "demuxer-cache-duration", "paused-for-cache", "seeking",
                            "video-codec", "hwdec-current", "current-vo")
@@ -156,11 +171,14 @@ class MpvPlayer:
             self.log.write(event, generation, **fields)
 
     def start(self, url: str, position: float = 0, height: int = 720,
-              session: Path | None = None, extra_args: list[str] | None = None) -> int:
+              session: Path | None = None, extra_args: list[str] | None = None,
+              *, compatibility: bool = False) -> int:
+        if compatibility and session:
+            raise ValueError("Compatibility playback must not receive account cookies")
         self.stop()
         generation = self.generation
         self._log("start", generation, position=position, height=height,
-                  session_playback=bool(session and session.is_file()))
+                  session_playback=bool(session and session.is_file()), compatibility=compatibility)
         self.temp = tempfile.TemporaryDirectory(prefix="quiettube-player-")
         socket_path = str(Path(self.temp.name) / "mpv.sock")
         private_session = None
@@ -169,7 +187,7 @@ class MpvPlayer:
             atomic_private_write(private_session, session.read_bytes())
         try:
             process = subprocess.Popen(
-                mpv_command(socket_path, height, private_session) + (extra_args or []),
+                mpv_command(socket_path, height, private_session, compatibility=compatibility) + (extra_args or []),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
@@ -186,6 +204,8 @@ class MpvPlayer:
 
     def _listen(self, process, socket_path, generation, url, position):
         connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        diagnostics = PlaybackDiagnostics()
+        error_deadline = None
         try:
             deadline = time.monotonic() + 12
             while generation == self.generation:
@@ -201,7 +221,6 @@ class MpvPlayer:
                 return
             connection.settimeout(0.25)
             self.connection = connection
-            diagnostics = PlaybackDiagnostics()
             self.command(["request_log_messages", "warn"])
             for index, name in enumerate(("time-pos", "duration", "pause"), 1):
                 self.command(["observe_property", index, name])
@@ -213,6 +232,9 @@ class MpvPlayer:
                 return
             buffer = b""
             ended = False
+            checking_video = False
+            video_verified = False
+            pending_position = None
             snapshot = {}
             pending_snapshot = set()
             next_snapshot = 0
@@ -220,7 +242,10 @@ class MpvPlayer:
             last_warning = None
             warning_at = 0
             while generation == self.generation:
-                if self.log and time.monotonic() >= next_snapshot:
+                if error_deadline is not None and time.monotonic() >= error_deadline:
+                    self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+                    return
+                if error_deadline is None and self.log and time.monotonic() >= next_snapshot:
                     if pending_snapshot:
                         self._log("snapshot", generation, **snapshot)
                     pending_snapshot = set(range(len(self.SNAPSHOT_PROPERTIES)))
@@ -230,6 +255,8 @@ class MpvPlayer:
                 try:
                     chunk = connection.recv(65536)
                 except socket.timeout:
+                    if error_deadline is not None:
+                        break
                     if process.poll() is not None:
                         break
                     continue
@@ -247,10 +274,32 @@ class MpvPlayer:
                         continue
                     name = event.get("event")
                     request = event.get("request_id")
+                    # end-file establishes failure, but mpv prioritizes core
+                    # events over its separate log queue. Drain late diagnostics
+                    # briefly; do not accept progress/EOF for the failed stream.
+                    if error_deadline is not None and name != "log-message":
+                        continue
                     if request == 100 and event.get("error") != "success":
                         ended = True
                         self._emit(generation, "error", "The video player rejected the playback request. Check your mpv installation. Your queue is preserved.")
                         return
+                    if request == 101 and checking_video:
+                        checking_video = False
+                        if event.get("error") == "success" and event.get("data"):
+                            video_verified = True
+                            self._emit(generation, "loaded")
+                            if pending_position is not None:
+                                self._emit(generation, "time-pos", pending_position)
+                                pending_position = None
+                        else:
+                            # mpv can load just the audio after its video URL
+                            # fails. Never count that as a successfully watched
+                            # video or allow its eventual EOF to consume it.
+                            if diagnostics.category == "unknown":
+                                diagnostics.category = "stream"
+                            ended = True
+                            error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+                        continue
                     if isinstance(request, int) and 1000 <= request < 1000 + len(self.SNAPSHOT_PROPERTIES):
                         index = request - 1000
                         prop = self.SNAPSHOT_PROPERTIES[index]
@@ -274,10 +323,18 @@ class MpvPlayer:
                             last_warning, warning_at = category, now
                     elif name == "file-loaded":
                         next_snapshot = 0
-                        self._emit(generation, "loaded")
+                        checking_video = True
+                        video_verified = False
+                        pending_position = None
+                        if not self.command(["get_property", "video-codec"], request_id=101):
+                            self._emit(generation, "error", "The player could not verify its video track. Your queue is preserved.")
+                            return
                     elif name in {"seek", "playback-restart"}:
                         self._log("seek" if name == "seek" else "seeked", generation, **snapshot)
                     elif name == "property-change" and event.get("data") is not None:
+                        if checking_video and event.get("name") == "time-pos":
+                            pending_position = event["data"]
+                            continue
                         if event["name"] in {"time-pos", "duration", "pause"}:
                             snapshot[event["name"]] = event["data"]
                         if event["name"] == "pause":
@@ -302,14 +359,24 @@ class MpvPlayer:
                             return
                         elif reason == "eof":
                             ended = True
-                            self._emit(generation, "finished")
+                            if not video_verified:
+                                if diagnostics.category == "unknown":
+                                    diagnostics.category = "stream"
+                                error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+                            else:
+                                self._emit(generation, "finished")
                         elif reason == "error":
                             ended = True
-                            self._emit(generation, "error", diagnostics.error(), diagnostics.category)
-            if not ended:
+                            error_deadline = time.monotonic() + self.ERROR_LOG_DRAIN_SECONDS
+            if error_deadline is not None:
+                self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+            elif not ended:
                 self._emit(generation, "closed")
         except OSError:
-            self._emit(generation, "closed")
+            if error_deadline is not None:
+                self._emit(generation, "error", diagnostics.error(), diagnostics.category)
+            else:
+                self._emit(generation, "closed")
         finally:
             self._log("ipc_closed", generation, exit_code=process.poll())
             connection.close()

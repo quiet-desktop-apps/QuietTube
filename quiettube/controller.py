@@ -8,7 +8,7 @@ from .history_sync import PlaybackObservation
 class PlaybackController:
     """EOF or closing while playing advances; paused close and faults retain the item."""
 
-    PUBLIC_RETRY_ERRORS = frozenset({"segments", "format", "forbidden"})
+    PUBLIC_RETRY_ERRORS = frozenset({"segments", "format", "forbidden", "missing"})
 
     def __init__(self, store, player, changed=lambda: None, observe=lambda event: None):
         self.store = store
@@ -25,6 +25,7 @@ class PlaybackController:
         self._paused = False
         self._load_position = 0.0
         self.public_retry = False
+        self.compatibility_retry = False
         self.height = store.get("quality", 720)
         if self.height not in {480, 720, 1080, 1440, 2160}:
             self.height = 720
@@ -83,8 +84,9 @@ class PlaybackController:
                 self.queue.advance()
             self._start()
 
-    def _start(self, *, public=False):
-        self.public_retry = public
+    def _start(self, *, public=False, compatibility=False):
+        self.public_retry = public or compatibility
+        self.compatibility_retry = compatibility
         self.error = ""
         self.error_category = ""
         self.duration = 0
@@ -98,10 +100,11 @@ class PlaybackController:
             self.state = "loading"
             item = self.queue.current
             self._load_position = item.position
-            session = None if public else self.store.playback_session()
+            session = None if self.public_retry else self.store.playback_session()
             self._session_playback = bool(session and session.is_file())
             self.observation("start")
-            self.player.start(item.video.url, item.position, self.height, session)
+            options = {"compatibility": True} if compatibility else {}
+            self.player.start(item.video.url, item.position, self.height, session, **options)
         self.changed()
 
     def next(self, completed=False):
@@ -125,8 +128,20 @@ class PlaybackController:
         self.error = self.error_category = ""
         self.duration = 0
         self.public_retry = False
+        self.compatibility_retry = False
         self.save()
         self.changed()
+
+    def defer_current(self):
+        """Explicitly keep this item's identity/position at the end and play next."""
+        if not self.queue.current or not self.queue.upcoming:
+            return
+        self.observation("boundary")
+        item = self.queue.current
+        # Pop first so a full upcoming queue remains within its bound.
+        self.queue.advance()
+        self.queue.upcoming.append(item)
+        self._start()
 
     def completes_current(self, event: PlayerEvent):
         return (event.generation == self.player.generation and self.queue.current is not None
@@ -177,6 +192,12 @@ class PlaybackController:
                 # account/history sessions and the queue remain unchanged.
                 self.observation("boundary")
                 self._start(public=True)
+                return
+            if event.category in self.PUBLIC_RETRY_ERRORS and not self._loaded and not self.compatibility_retry:
+                # Default cookie-free streams can fail too. Try one distinct
+                # client, then stop; never re-enter the normal/public attempts.
+                self.observation("boundary")
+                self._start(compatibility=True)
                 return
             self.observation("boundary")
             self.player.stop()

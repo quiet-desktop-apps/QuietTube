@@ -247,13 +247,23 @@ of the account dialog when OAuth is selected.
 
 ### Automatic recovery before opening a browser
 
+QuietTube briefly retries an HTTP 404 at the media-request level: up to two
+retries with a short backoff for each failed open. This handles a reproduced
+case where the same fresh playlist alternated between 404 and working video.
+HTTP 403 and 429 do not trigger these transport retries. Persistent failures
+still stop; this is not a continuous reconnect loop.
+
+mpv can sometimes load audio even when the picture failed. QuietTube verifies
+that a video codec is present before reporting playback as loaded. An audio-only
+fallback is treated as a failure and cannot consume the queued video as watched.
+
 Not every playback failure means the session expired. On 25 November 2026, the
 saved-session extractor returned no playable format while the public stream
 worked. Updating to the pinned yt-dlp 2026.11.23 release restored playback with
 the same saved session; no browser launch or cookie replacement was needed.
 
 For a saved-session attempt that fails **before loading** with no playable
-format, HTTP 403, or discarded HLS segments, QuietTube retries once without
+format, HTTP 403/404, or discarded HLS segments, QuietTube retries once without
 playback cookies, at the requested position and quality. The status shows
 **Retrying without playback cookies**, then **Public stream** during playback.
 History sharing and account feeds keep using their configured account sessions.
@@ -287,8 +297,18 @@ If loading failed before playback started and the attempt used a saved website
 session, QuietTube makes **one fresh attempt without playback cookies** at the
 same position. Cookie-free playback worked for the reported
 video; it is not guaranteed for every video. A public stream may still be blocked,
-or the video may require authentication. A second failure opens the usual recovery
-options without consuming the queue item. Account connections and history-sharing
+or the video may require authentication. If default public playback also fails
+with a media/format error, QuietTube makes **one final compatibility-stream
+attempt** using yt-dlp's `tv_simply` client without cookies. The status shows
+**Compatibility stream · Quality may be lower**: this source delivered 360p in
+the reported case despite a 720p preference. The selected quality remains an upper
+limit; the preference is not changed. This also applies when the initial attempt
+already had no playback session. There are at most three extraction attempts
+(normal, public if needed, compatibility), not an endless retry loop.
+
+If compatibility playback fails, the usual recovery options remain available
+without consuming the queue item. Rate limits, sign-in challenges and network
+failures do not trigger these automatic attempts. Account connections and history-sharing
 preferences are unchanged; enabled history sharing still uses its saved session
 independently. The next video uses the normal playback connection again.
 
@@ -451,12 +471,25 @@ self-updater or custom remote JavaScript downloads are enabled.
 
 ### Recovering a failed queue item
 
-If one item opens mpv and immediately fails while other videos play, use
-**Skip failed video** beside the error to continue with the next queued item.
-The failed item is not requeued or marked fully watched. Pressing Play/Play queue
-in the error state opens **Playback recovery**, with explicit actions to retry
-at the saved position, start from the beginning/live edge, or skip the item.
-These actions do not require signing into Google again.
+If one item opens mpv and immediately fails, pressing Play/Play queue opens
+**Playback recovery**. Choose **Keep for later and play next** to move that item
+to the end of the queue with its saved position intact. It is not marked watched.
+The next item starts, and the retained video will be tried again when its turn
+arrives. This action is available when another video is queued, and the ordering
+and saved position survive closing QuietTube.
+
+You can also retry at the saved position or start from the beginning/live edge.
+**Skip this video and play next** (or **Skip failed video** beside the error)
+removes the failed item without marking it fully watched. Use **Keep for later**
+if you want to retain it. These actions do not require signing into Google again.
+
+A media HTTP 404 can occur even when the video exists: the imported session can
+produce a stream address that the media server cannot serve. A public stream may
+still work. QuietTube tries default public playback, then one distinct
+compatibility source before asking for recovery. Compatibility playback may have
+lower resolution; the player status identifies it. Neither source is guaranteed.
+Reimporting browser cookies is not a guaranteed fix, and repeated manual retries
+cannot force YouTube to make a stream available.
 
 Recently ended live streams can expose very large fragment metadata and media
 segments that mpv cannot open. QuietTube strips unselected format metadata after

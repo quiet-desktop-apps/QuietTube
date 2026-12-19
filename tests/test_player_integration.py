@@ -121,6 +121,81 @@ def test_real_mpv_missing_file_emits_error_not_completion(tmp_path):
         player.stop()
 
 
+@pytest.mark.parametrize("failures,status,expected", [(2, 404, 3), (99, 404, 3), (99, 403, 1), (99, 429, 1)])
+def test_media_http_retries_recover_or_stop_with_a_bound(clip, tmp_path, failures, status, expected):
+    requests = []
+    class Media(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if len(requests) <= failures:
+                self.send_error(status)
+            else:
+                # SimpleHTTPRequestHandler does not implement byte ranges.
+                # Serve them so the resume assertion exercises a seekable URL.
+                data = clip.read_bytes()
+                requested = self.headers.get("Range")
+                offset = int(requested.split("=", 1)[1].split("-", 1)[0]) if requested else 0
+                self.send_response(206 if requested else 200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Accept-Ranges", "bytes")
+                if requested:
+                    self.send_header("Content-Range", f"bytes {offset}-{len(data)-1}/{len(data)}")
+                self.send_header("Content-Length", str(len(data)-offset))
+                self.end_headers()
+                self.wfile.write(data[offset:])
+        def log_message(self, *args): pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Media, directory=str(tmp_path)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    events = []
+    player = MpvPlayer(events.append)
+    try:
+        player.start(f"http://127.0.0.1:{server.server_port}/{clip.name}", position=0.6,
+                     extra_args=["--vo=null", "--ao=null", "--force-window=no", "--ytdl=no", "--pause=yes"])
+        wait_for(lambda: any(e.kind in {"loaded", "error"} for e in events))
+        assert len(requests) >= expected if failures == 2 else len(requests) == expected
+        if failures == 2:
+            assert any(e.kind == "loaded" for e in events)
+            wait_for(lambda: any(e.kind == "time-pos" and e.value >= .5 for e in events))
+            assert not any(e.kind in {"error", "finished"} for e in events)
+        else:
+            assert any(e.kind == "error" for e in events)
+            assert not any(e.kind in {"loaded", "finished"} for e in events)
+    finally:
+        player.stop()
+        server.shutdown(); server.server_close(); thread.join(timeout=2)
+
+
+def test_audio_only_load_is_error_and_does_not_consume_queue(tmp_path):
+    audio = tmp_path / "audio.wav"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "sine=frequency=440:duration=1", str(audio)], check=True)
+    events = SimpleQueue()
+    class AudioOnly(MpvPlayer):
+        def start(self, url, position=0, height=720, session=None):
+            return super().start(str(audio), position, height,
+                                 extra_args=["--vo=null", "--ao=null", "--force-window=no"])
+    store = Store(tmp_path / "store")
+    player = AudioOnly(events.put)
+    controller = PlaybackController(store, player)
+    controller.add(Video("11111111111", "Video whose picture failed"))
+    controller.add(Video("22222222222", "Next video"))
+    seen = []
+    try:
+        controller.play()
+        before = controller.queue.to_dict()
+        def pump():
+            while not events.empty():
+                event = events.get(); seen.append(event); controller.event(event)
+            return controller.state == "error"
+        wait_for(pump)
+        assert controller.queue.to_dict() == before == store.load_queue().to_dict()
+        assert not store.completed_ids()
+        assert not any(e.kind in {"loaded", "finished"} for e in seen)
+    finally:
+        controller.close(); store.close()
+
+
 def test_stopping_player_does_not_emit_completion(clip):
     events = []
     player = MpvPlayer(events.append)
@@ -139,6 +214,25 @@ def test_player_has_explicit_buffer_bounds_and_safe_arguments():
     assert not any("youtube.com/watch" in arg for arg in command)
     with pytest.raises(ValueError):
         mpv_command("/tmp/test.sock", 999)
+
+
+def test_compatibility_client_is_explicit_cookie_free_and_keeps_quality_limit(tmp_path):
+    normal = mpv_command("/tmp/test.sock", 1080)
+    fallback = mpv_command("/tmp/test.sock", 1080, compatibility=True)
+    assert not any("player_client=" in arg for arg in normal)
+    raw = next(arg for arg in fallback if arg.startswith("--ytdl-raw-options="))
+    assert "extractor-args=youtube:player_client=tv_simply" in raw
+    assert "cookies=" not in raw
+    assert "js-runtimes=node" in raw
+    assert "parse-metadata=" in raw
+    assert next(arg for arg in fallback if arg.startswith("--ytdl-format=")) == next(
+        arg for arg in normal if arg.startswith("--ytdl-format="))
+    with pytest.raises(ValueError, match="cookies"):
+        mpv_command("/tmp/test.sock", 1080, tmp_path / "synthetic.txt", compatibility=True)
+    player = MpvPlayer(lambda event: None)
+    with pytest.raises(ValueError, match="cookies"):
+        player.start("https://example.invalid", session=tmp_path / "synthetic.txt", compatibility=True)
+    assert player.process is None
 
 
 def test_rendered_vp9_hls_frames_survive_start_and_seek(tmp_path):
@@ -252,7 +346,7 @@ def test_missing_hls_opening_segments_never_become_watch_progress(tmp_path, reco
     events = SimpleQueue()
 
     class LocalPlayer(MpvPlayer):
-        def start(self, url, position=0, height=720, session=None):
+        def start(self, url, position=0, height=720, session=None, *, compatibility=False):
             route = "working" if recover_public and session is None else "broken"
             return super().start(f"http://127.0.0.1:{server.server_port}/{route}/sample.m3u8",
                                  position, height,
@@ -282,7 +376,7 @@ def test_missing_hls_opening_segments_never_become_watch_progress(tmp_path, reco
 
         wait_for(pump, timeout=15)
         failures = [e for e in seen if e.kind == "error"]
-        assert len(failures) == 1
+        assert len(failures) == (1 if recover_public else 2)
         assert failures[0].category == "segments"
         assert failures[0].generation == first_generation
         assert not any(e.kind in {"finished", "dismissed"} for e in seen)
@@ -327,10 +421,12 @@ def queued_player(tmp_path, clip):
     return store, player, controller, seen, pump_until
 
 
-def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
+@pytest.mark.parametrize("status,category", [(403, "forbidden"), (404, "missing")])
+@pytest.mark.parametrize("compatibility_required", [False, True])
+def test_real_http_failure_recovers_public_at_saved_position(clip, tmp_path, status, category, compatibility_required):
     class Forbidden(BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_error(403)
+            self.send_error(status)
 
         def log_message(self, *args):
             pass
@@ -341,14 +437,17 @@ def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
     events = SimpleQueue()
 
     class LocalPlayer(MpvPlayer):
-        def start(self, url, position=0, height=720, session=None):
-            source = f"http://127.0.0.1:{server.server_port}/rejected" if session else str(clip)
+        def start(self, url, position=0, height=720, session=None, *, compatibility=False):
+            rejected = session or (compatibility_required and not compatibility)
+            source = f"http://127.0.0.1:{server.server_port}/rejected" if rejected else str(clip)
             return super().start(source, position, height,
+                                 compatibility=compatibility,
                                  extra_args=["--vo=null", "--ao=null", "--force-window=no", "--ytdl=no"])
 
     store = Store(tmp_path / "store")
     store.cookie_path.write_text("synthetic session")
-    player = LocalPlayer(events.put)
+    log = PlaybackLog(tmp_path / "logs")
+    player = LocalPlayer(events.put, log=log)
     controller = PlaybackController(store, player)
     controller.add(Video("11111111111", "Synthetic clip"))
     controller.add(Video("22222222222", "Next item"))
@@ -367,9 +466,14 @@ def test_real_http_403_start_recovers_public_at_saved_position(clip, tmp_path):
             return controller.state == "playing" and controller.queue.current.position >= 0.6
 
         wait_for(pump)
-        assert [e.category for e in seen if e.kind == "error"] == ["forbidden"]
+        assert [e.category for e in seen if e.kind == "error"] == [category] * (2 if compatibility_required else 1)
+        rows = [json.loads(line) for line in log.path.read_text().splitlines()]
+        assert any(row["event"] == "error" and row.get("category") == category for row in rows)
+        assert "http://" not in log.path.read_text()
         assert not any(e.kind in {"finished", "dismissed"} for e in seen)
         assert controller.public_retry
+        assert controller.compatibility_retry == compatibility_required
+        assert any(row.get("compatibility") for row in rows) == compatibility_required
         assert controller.queue.current.key == key
         assert controller.queue.upcoming[0].video.id == "22222222222"
         assert not store.completed_ids()

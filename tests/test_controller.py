@@ -10,11 +10,13 @@ class FakePlayer:
     def __init__(self):
         self.generation = 0
         self.starts = []
+        self.options = []
         self.commands = []
 
-    def start(self, *args):
+    def start(self, *args, **kwargs):
         self.generation += 1
         self.starts.append(args)
+        self.options.append(kwargs)
 
     def stop(self):
         self.generation += 1
@@ -379,9 +381,9 @@ def test_explicit_restart_discards_only_current_resume_point(tmp_path):
     controller.close(); store.close()
 
 
-@pytest.mark.parametrize("category", ["segments", "format", "forbidden"])
+@pytest.mark.parametrize("category", ["segments", "format", "forbidden", "missing"])
 @pytest.mark.parametrize("mode", ["browser", "oauth"])
-def test_recoverable_start_error_retries_public_once_without_changing_account_or_queue(tmp_path, category, mode):
+def test_recoverable_start_error_tries_each_source_once_preserving_account_and_queue(tmp_path, category, mode):
     store, player, controller = build(tmp_path)
     store.set("account_mode", mode)
     store.set("playback_session_enabled", True)
@@ -409,32 +411,49 @@ def test_recoverable_start_error_retries_public_once_without_changing_account_or
     assert controller.queue.to_dict() == before
     starts = len(player.starts)
     controller.event(PlayerEvent(player.generation, "error", "Unavailable again", category))
+    assert controller.state == "loading"
+    assert controller.compatibility_retry
+    assert player.options[-1] == {"compatibility": True}
+    assert player.starts[-1] == (video(1).url, 42, 720, None)
+    assert len(player.starts) == starts + 1
+    controller.event(PlayerEvent(player.generation, "time-pos", 0))
+    controller.event(PlayerEvent(player.generation, "error", "Alternate failed", category))
     assert controller.state == "error"
-    assert len(player.starts) == starts
+    assert len(player.starts) == starts + 1
     assert store.load_queue().to_dict() == before
     assert not store.completed_ids()
     controller.close(); store.close()
 
 
-def test_public_stream_failure_does_not_retry_and_next_item_uses_saved_session(tmp_path):
+@pytest.mark.parametrize("category", ["segments", "format", "forbidden", "missing"])
+def test_public_stream_failure_tries_compatibility_once_and_next_item_resets(tmp_path, category):
     store, player, controller = build(tmp_path)
     starts = len(player.starts)
-    controller.event(PlayerEvent(player.generation, "error", "Missing segment", "segments"))
+    controller.event(PlayerEvent(player.generation, "error", "Unavailable", category))
+    assert controller.state == "loading" and controller.compatibility_retry
+    assert player.options[-1] == {"compatibility": True}
+    assert player.starts[-1][3] is None
+    controller.event(PlayerEvent(player.generation, "error", "Unavailable", category))
     assert controller.state == "error"
-    assert len(player.starts) == starts
+    assert len(player.starts) == starts + 1
     store.cookie_path.write_text("synthetic session")
     controller.reload()
+    assert not controller.compatibility_retry
     controller.event(PlayerEvent(player.generation, "error", "Missing segment", "segments"))
     assert player.starts[-1][3] is None
+    controller.event(PlayerEvent(player.generation, "error", "Unavailable", category))
+    assert controller.compatibility_retry
     controller.event(PlayerEvent(player.generation, "loaded"))
     controller.event(PlayerEvent(player.generation, "time-pos", 1.5))
     controller.event(PlayerEvent(player.generation, "finished"))
     assert controller.queue.current.video == video(2)
     assert player.starts[-1][3] == store.cookie_path
+    assert not controller.public_retry and not controller.compatibility_retry
+    assert player.options[-1] == {}
     controller.close(); store.close()
 
 
-@pytest.mark.parametrize("category", ["segments", "format", "forbidden"])
+@pytest.mark.parametrize("category", ["segments", "format", "forbidden", "missing"])
 def test_failure_after_pause_preserves_position_without_automatic_restart(tmp_path, category):
     store, player, controller = build(tmp_path)
     store.cookie_path.write_text("synthetic session")
@@ -464,4 +483,53 @@ def test_other_failures_with_saved_session_do_not_trigger_automatic_retries(tmp_
     assert controller.state == "error"
     assert controller.queue.to_dict() == before
     assert controller.error_category == category
+    controller.close(); store.close()
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_defer_keeps_item_position_and_order_across_restart_even_when_full(tmp_path, full):
+    store, player, controller = build(tmp_path)
+    # Duplicate video IDs must still retain separate queue item identities.
+    for _ in range(controller.queue.MAX_ITEMS - 1 if full else 1):
+        controller.queue.add(video(1))
+    controller.event(PlayerEvent(player.generation, "loaded"))
+    controller.event(PlayerEvent(player.generation, "time-pos", 95))
+    controller.event(PlayerEvent(player.generation, "error", "Unavailable", "missing"))
+    failed = controller.queue.current.to_dict()
+    upcoming = [item.to_dict() for item in controller.queue.upcoming]
+    old_generation = player.generation
+    controller.defer_current()
+    expected = {"current": upcoming[0], "upcoming": upcoming[1:] + [failed]}
+    assert controller.queue.to_dict() == expected == store.load_queue().to_dict()
+    assert len(controller.queue.upcoming) <= controller.queue.MAX_ITEMS
+    assert controller.state == "loading" and not controller.error
+    assert not store.completed_ids()
+    for kind in ("finished", "time-pos", "error", "dismissed"):
+        controller.event(PlayerEvent(old_generation, kind, 0))
+    assert controller.queue.to_dict() == expected
+    controller.close(); store.close()
+    store = Store(tmp_path)
+    controller = PlaybackController(store, player)
+    assert controller.queue.to_dict() == expected
+    while len(controller.queue.upcoming) > 1:
+        controller.queue.remove(controller.queue.upcoming[0].key)
+    controller.next()
+    assert controller.queue.current.to_dict() == failed
+    assert player.starts[-1][1] == 95
+    assert not store.completed_ids()
+    controller.close(); store.close()
+
+
+def test_defer_without_current_or_next_is_noop(tmp_path):
+    store, player, controller = build(tmp_path)
+    controller.queue.upcoming.clear()
+    controller.save()
+    before = controller.queue.to_dict()
+    starts = len(player.starts)
+    controller.defer_current()
+    assert controller.queue.to_dict() == before == store.load_queue().to_dict()
+    controller.remove_current()
+    controller.defer_current()
+    assert controller.queue.current is None
+    assert len(player.starts) == starts
     controller.close(); store.close()

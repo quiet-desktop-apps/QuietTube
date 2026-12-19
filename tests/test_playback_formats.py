@@ -52,6 +52,8 @@ def test_combined_direct_fallback():
 @pytest.mark.parametrize("message,category", [
     ("[ffmpeg] HTTP error 403 Forbidden", "forbidden"),
     ("Server returned 403 Forbidden", "forbidden"),
+    ("[ffmpeg] https: HTTP error 404 Not Found", "missing"),
+    ("Server returned 404 Not Found", "missing"),
     ("HTTP error 429 Too Many Requests", "limited"),
     ("Sign in to confirm your age", "account"),
     ("Connection timed out", "network"),
@@ -74,6 +76,21 @@ def test_repeated_logs_retain_only_category_and_do_not_hide_specific_error():
     for _ in range(10_000):
         diagnostics.observe("Failed to open https://example.invalid/?secret=123")
     assert vars(diagnostics) == {"category": "forbidden"}
+
+
+def test_missing_media_survives_followup_errors_but_not_account_or_rate_limits():
+    diagnostics = PlaybackDiagnostics()
+    diagnostics.observe("HTTP error 404 Not Found")
+    diagnostics.observe("EDL: Could not open source file 'https://media.invalid/?sig=SECRET'")
+    diagnostics.observe("No video or audio streams selected.")
+    assert diagnostics.category == "missing"
+    assert "SECRET" not in diagnostics.error()
+    diagnostics.observe("Sign in to confirm your age")
+    assert diagnostics.category == "account"
+    diagnostics.observe("HTTP error 404 Not Found")
+    assert diagnostics.category == "account"
+    diagnostics.observe("HTTP error 429 Too Many Requests")
+    assert diagnostics.category == "limited"
 
 
 @pytest.mark.parametrize("prefix,message,discarded", [
