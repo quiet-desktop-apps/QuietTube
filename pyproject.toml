@@ -13,7 +13,7 @@ dependencies = [
     "yt-dlp[default]==2026.12.12",
     "SecretStorage==3.5.0; sys_platform == 'linux'",
     "google-auth==2.63.7",
-    "google-auth-oauthlib==1.5.0",
+    "google-auth-oauthlib==1.6.0",
     # Security floors for indirect dependencies; see docs/verification.md.
     "cryptography>=50.0.0",
     "idna>=3.15",
